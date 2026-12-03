@@ -3,6 +3,7 @@ import { DEMO_MATCHES, STATUS, TEAMS } from './data.js';
 import { calculateStandingsDetails } from './standings.js';
 import { compareStandings, createStandingsSnapshot } from './snapshots.js';
 import { recordMatchRevision, restoreMatchesToFrozenInput } from './revisions.js';
+import { applyScoreUpdates, createScoreCsvTemplate, parseScoreFile, validateScoreUpdates } from './score-import.js';
 
 const MATCH_STORAGE_KEY = 'soccer-pulse-demo-v2';
 const SNAPSHOT_STORAGE_KEY = 'soccer-pulse-snapshots-v1';
@@ -23,7 +24,7 @@ root.innerHTML = `
   <div class="sports-shell">
     <header class="sports-nav">
       <a class="sports-brand" href="#top" aria-label="SoccerPulse — về đầu trang"><span class="sports-brand__mark" aria-hidden="true">S</span><span>Soccer<span>Pulse</span></span></a>
-      <nav aria-label="Điều hướng chính"><a href="#problem">Bài toán</a><a href="#matches">Trận đấu</a><a href="#standings">Bảng xếp hạng</a><a href="#history">Lịch sử</a></nav>
+      <nav aria-label="Điều hướng chính"><a href="#problem">Bài toán</a><a href="#score-import">Nhập file</a><a href="#matches">Trận đấu</a><a href="#standings">Bảng xếp hạng</a><a href="#history">Lịch sử</a></nav>
       <button class="button button--ghost" id="reset-demo" type="button"><span aria-hidden="true">↻</span> Đặt lại demo</button>
     </header>
 
@@ -70,6 +71,25 @@ root.innerHTML = `
         <article><span>01</span><div><strong>Consistent ranking</strong><p>Áp dụng cùng một ruleset cho điểm và tie-break.</p></div></article>
         <article><span>02</span><div><strong>Revision trail</strong><p>Lưu before/after, người sửa, thời gian và lý do.</p></div></article>
         <article><span>03</span><div><strong>Immutable snapshot</strong><p>Xem lại chính xác bảng đã công bố trước correction.</p></div></article>
+      </div>
+    </section>
+
+    <section class="score-import" id="score-import" aria-labelledby="score-import-title">
+      <div class="score-import__copy">
+        <p class="eyebrow"><span></span> Match file import</p>
+        <h2 id="score-import-title">Nhập tỷ số từ file và tự động cộng điểm</h2>
+        <p>Hỗ trợ CSV hoặc JSON. Hệ thống kiểm tra toàn bộ file trước khi cập nhật; chỉ trận <strong>confirmed</strong> được tính vào bảng xếp hạng.</p>
+        <code>match_id, home_score, away_score, status, actor, reason</code>
+      </div>
+      <div class="score-import__actions">
+        <input id="score-file" type="file" accept=".csv,.json,text/csv,application/json" />
+        <label class="file-upload" for="score-file">
+          <span aria-hidden="true">⇧</span>
+          <strong>Chọn file kết quả</strong>
+          <small>CSV hoặc JSON · tối đa 1 MB</small>
+        </label>
+        <button class="button button--template" id="download-score-template" type="button">↓ Tải CSV mẫu</button>
+        <p class="score-import__status" id="score-import-status" role="status" aria-live="polite">Chưa chọn file. Mỗi trận thay đổi sẽ tạo một revision và một snapshot riêng.</p>
       </div>
     </section>
 
@@ -176,6 +196,8 @@ const publishForm = root.querySelector('#publish-form');
 const statusSelect = root.querySelector('#edit-status');
 const minuteField = root.querySelector('#minute-field');
 const scoreInputs = [root.querySelector('#edit-home-score'), root.querySelector('#edit-away-score')];
+const scoreFileInput = root.querySelector('#score-file');
+const scoreImportStatus = root.querySelector('#score-import-status');
 
 render();
 
@@ -210,6 +232,7 @@ root.addEventListener('click', (event) => {
   if (restoreButton) { restoreSnapshot(restoreButton.dataset.restoreSnapshot); return; }
   if (event.target.closest('#download-open-snapshot')) { downloadSnapshotImage(snapshotById(selectedSnapshotId)); return; }
   if (event.target.closest('#restore-open-snapshot')) { restoreSnapshot(selectedSnapshotId); return; }
+  if (event.target.closest('#download-score-template')) { downloadScoreTemplate(); return; }
   if (event.target.closest('#reset-demo')) {
     matches = structuredClone(DEMO_MATCHES); snapshots = [];
     persistMatches();
@@ -229,6 +252,7 @@ root.querySelector('#round-select').addEventListener('change', (event) => {
   renderMatches();
 });
 root.querySelector('#snapshot-search').addEventListener('input', renderHistory);
+scoreFileInput.addEventListener('change', importScoreFile);
 
 editForm.addEventListener('submit', (event) => {
   event.preventDefault();
@@ -427,11 +451,14 @@ function snapshotById(snapshotId) { return snapshots.find((snapshot) => snapshot
 function clamp(value, min, max) { return Math.min(max, Math.max(min, value)); }
 
 function createAutomaticSnapshot(label, note, event = { type: 'automatic' }) {
+  const latestTimestamp = snapshots.reduce((latest, snapshot) => Math.max(latest, new Date(snapshot.publishedAt).getTime() || 0), 0);
+  const publishedAt = new Date(Math.max(Date.now(), latestTimestamp + 1));
   const snapshot = createStandingsSnapshot({
     label,
     note,
     teams: TEAMS,
     matches,
+    publishedAt,
     publication: publicationMetadata(event),
   });
   snapshots.unshift(snapshot);
@@ -451,12 +478,89 @@ function publicationEventLabel(event) {
   if (!event) return 'Snapshot phiên bản cũ';
   return ({
     match_revision: `Cập nhật ${event.matchId}`,
+    file_import: `Nhập file · ${event.matchId}`,
     restore: 'Khôi phục lịch sử',
     manual_publish: 'BTC công bố thủ công',
     round_closed: 'Chốt vòng đấu',
     current_seed: 'Khởi tạo bảng hiện tại',
     automatic: 'Snapshot tự động',
   })[event.type] || 'Cập nhật hệ thống';
+}
+
+async function importScoreFile(event) {
+  const file = event.target.files?.[0];
+  if (!file) return;
+  scoreImportStatus.dataset.state = 'working';
+  scoreImportStatus.textContent = `Đang kiểm tra ${file.name}…`;
+
+  try {
+    if (file.size > 1024 * 1024) throw new Error('File vượt quá giới hạn 1 MB.');
+    const updates = parseScoreFile(await file.text(), file.name);
+    validateScoreUpdates(updates, matches.map((match) => match.id));
+    const confirmedRows = updates.filter((update) => update.status === 'confirmed').length;
+    const accepted = window.confirm(
+      `File ${file.name} có ${updates.length} trận (${confirmedRows} trận confirmed). `
+      + 'Tiếp tục cập nhật, tự động cộng điểm và lưu lịch sử?',
+    );
+    if (!accepted) {
+      scoreImportStatus.dataset.state = 'idle';
+      scoreImportStatus.textContent = 'Đã hủy nhập file; dữ liệu chưa thay đổi.';
+      return;
+    }
+
+    const changes = applyScoreUpdates(matches, updates, {
+      onRevision(change) {
+        persistMatches();
+        createAutomaticSnapshot(
+          `Tự động — ${change.match.id.toUpperCase()} — nhập file`,
+          `${change.actor}: ${formatChange(change.before, change.after)}. Lý do: ${change.reason}`,
+          {
+            type: 'file_import',
+            fileName: file.name,
+            matchId: change.match.id,
+            revisionId: change.revision.id,
+            actor: change.actor,
+            reason: change.reason,
+            before: change.before,
+            after: change.after,
+          },
+        );
+      },
+    });
+
+    if (changes.length === 0) {
+      scoreImportStatus.dataset.state = 'idle';
+      scoreImportStatus.textContent = 'File hợp lệ nhưng mọi kết quả đều giống dữ liệu hiện tại.';
+      showToast('Không có kết quả nào thay đổi');
+      return;
+    }
+
+    persistMatches();
+    activeStandingsView = 'current';
+    root.querySelectorAll('[data-standings-view]').forEach((button) => button.classList.toggle('is-active', button.dataset.standingsView === 'current'));
+    render();
+    const confirmedMatches = matches.filter((match) => match.status === 'confirmed').length;
+    scoreImportStatus.dataset.state = 'success';
+    scoreImportStatus.textContent = `Đã cập nhật ${changes.length} trận, tự cộng điểm từ ${confirmedMatches} trận confirmed và lưu ${changes.length} snapshot.`;
+    showToast(`Đã nhập ${changes.length} kết quả và tính lại bảng điểm`);
+  } catch (error) {
+    scoreImportStatus.dataset.state = 'error';
+    scoreImportStatus.textContent = `Không thể nhập file: ${error.message}`;
+    showToast('File kết quả không hợp lệ');
+  } finally {
+    scoreFileInput.value = '';
+  }
+}
+
+function downloadScoreTemplate() {
+  const blob = new Blob([createScoreCsvTemplate(matches)], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'soccerpulse-score-template.csv';
+  link.click();
+  URL.revokeObjectURL(url);
+  showToast('Đã tải file CSV mẫu');
 }
 
 function restoreSnapshot(snapshotId) {

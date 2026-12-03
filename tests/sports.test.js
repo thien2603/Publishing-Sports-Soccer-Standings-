@@ -4,6 +4,7 @@ import { DEMO_MATCHES, TEAMS } from '../src/data.js';
 import { calculateStandings, calculateStandingsDetails } from '../src/standings.js';
 import { compareStandings, createStandingsSnapshot } from '../src/snapshots.js';
 import { recordMatchRevision, restoreMatchesToFrozenInput } from '../src/revisions.js';
+import { applyScoreUpdates, createScoreCsvTemplate, parseScoreFile } from '../src/score-import.js';
 
 
 test('official standings include only confirmed matches', () => {
@@ -162,4 +163,72 @@ test('BTC confirmation appends exactly one auditable revision', () => {
   assert.equal(match.history.at(-1), revision);
   assert.equal(revision.from.status, 'awaiting_confirmation');
   assert.equal(revision.to.status, 'confirmed');
+});
+
+test('CSV score file is parsed with quoted audit fields', () => {
+  const updates = parseScoreFile([
+    'match_id,home_score,away_score,status,actor,reason',
+    'match-02,2,1,confirmed,Ban tổ chức,"Trọng tài sửa, BTC xác nhận"',
+  ].join('\n'), 'scores.csv');
+
+  assert.equal(updates.length, 1);
+  assert.deepEqual(updates[0], {
+    matchId: 'match-02',
+    homeScore: 2,
+    awayScore: 1,
+    status: 'confirmed',
+    liveMinute: null,
+    actor: 'Ban tổ chức',
+    reason: 'Trọng tài sửa, BTC xác nhận',
+  });
+});
+
+test('JSON score file accepts a matches wrapper', () => {
+  const updates = parseScoreFile(JSON.stringify({
+    matches: [{ matchId: 'match-04', homeScore: 1, awayScore: 0, status: 'awaiting_confirmation' }],
+  }), 'scores.json');
+
+  assert.equal(updates[0].matchId, 'match-04');
+  assert.equal(updates[0].status, 'awaiting_confirmation');
+  assert.equal(updates[0].actor, 'Ban tổ chức');
+});
+
+test('file import validates all rows before changing any match', () => {
+  const sourceMatches = structuredClone(DEMO_MATCHES);
+  const before = structuredClone(sourceMatches.find((match) => match.id === 'match-02'));
+  const updates = [
+    { matchId: 'match-02', homeScore: 2, awayScore: 1, status: 'confirmed', liveMinute: null, actor: 'BTC', reason: 'Import' },
+    { matchId: 'missing-match', homeScore: 1, awayScore: 0, status: 'confirmed', liveMinute: null, actor: 'BTC', reason: 'Import' },
+  ];
+
+  assert.throws(() => applyScoreUpdates(sourceMatches, updates), /không tìm thấy trận missing-match/);
+  assert.deepEqual(sourceMatches.find((match) => match.id === 'match-02'), before);
+});
+
+test('file import creates one revision per changed match and recalculates points', () => {
+  const sourceMatches = structuredClone(DEMO_MATCHES);
+  const callbacks = [];
+  const updates = parseScoreFile([
+    'match_id,home_score,away_score,status,actor,reason',
+    'match-02,2,1,confirmed,BTC,Import vòng 4',
+    'match-03,0,1,confirmed,BTC,Import vòng 4',
+  ].join('\n'), 'scores.csv');
+  const changes = applyScoreUpdates(sourceMatches, updates, {
+    onRevision: (change) => callbacks.push(change.revision.id),
+    now: () => new Date('2026-12-03T11:00:00.000Z'),
+  });
+  const rows = calculateStandings(TEAMS, sourceMatches);
+
+  assert.equal(changes.length, 2);
+  assert.equal(callbacks.length, 2);
+  assert.equal(sourceMatches.find((match) => match.id === 'match-02').history.length, 2);
+  assert.equal(sourceMatches.find((match) => match.id === 'match-03').history.length, 2);
+  assert.equal(rows.find((row) => row.teamId === 'shk').points, 6);
+  assert.equal(rows.find((row) => row.teamId === 'gdu').points, 4);
+});
+
+test('CSV template exposes the required score import columns', () => {
+  const csv = createScoreCsvTemplate(DEMO_MATCHES);
+  assert.match(csv, /match_id,home_score,away_score,status,live_minute,actor,reason/);
+  assert.match(csv, /match-02,1,1,awaiting_confirmation/);
 });
