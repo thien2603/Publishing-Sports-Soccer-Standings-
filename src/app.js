@@ -23,7 +23,7 @@ root.innerHTML = `
   <div class="sports-shell">
     <header class="sports-nav">
       <a class="sports-brand" href="#top" aria-label="SoccerPulse — về đầu trang"><span class="sports-brand__mark" aria-hidden="true">S</span><span>Soccer<span>Pulse</span></span></a>
-      <nav aria-label="Điều hướng chính"><a href="#matches">Trận đấu</a><a href="#standings">Bảng xếp hạng</a><a href="#history">Lịch sử</a></nav>
+      <nav aria-label="Điều hướng chính"><a href="#problem">Bài toán</a><a href="#matches">Trận đấu</a><a href="#standings">Bảng xếp hạng</a><a href="#history">Lịch sử</a></nav>
       <button class="button button--ghost" id="reset-demo" type="button"><span aria-hidden="true">↻</span> Đặt lại demo</button>
     </header>
 
@@ -54,6 +54,22 @@ root.innerHTML = `
       <div class="snapshot-status__actions">
         <button type="button" id="view-latest-snapshot">Xem bản mới nhất</button>
         <a href="#history">Lịch sử (<span id="snapshot-count">0</span>) ↓</a>
+      </div>
+    </section>
+
+    <section class="problem-brief" id="problem" aria-labelledby="problem-title">
+      <div class="problem-brief__intro">
+        <p class="eyebrow"><span></span> Problem context</p>
+        <h2 id="problem-title">Từ file có thể ghi đè đến bảng xếp hạng truy vết được</h2>
+        <p>Bài toán đặt ra ba yêu cầu cốt lõi: tính hạng nhất quán, ghi lại mọi lần chỉnh kết quả và giữ nguyên từng bảng đã công bố.</p>
+      </div>
+      <blockquote lang="en">
+        Tournament organisers enter scores in a file, add up the points, and post an image of the standings after each round. When a referee corrects a score, the organiser edits the file.
+      </blockquote>
+      <div class="problem-brief__goals" aria-label="Mục tiêu giải pháp">
+        <article><span>01</span><div><strong>Consistent ranking</strong><p>Áp dụng cùng một ruleset cho điểm và tie-break.</p></div></article>
+        <article><span>02</span><div><strong>Revision trail</strong><p>Lưu before/after, người sửa, thời gian và lý do.</p></div></article>
+        <article><span>03</span><div><strong>Immutable snapshot</strong><p>Xem lại chính xác bảng đã công bố trước correction.</p></div></article>
       </div>
     </section>
 
